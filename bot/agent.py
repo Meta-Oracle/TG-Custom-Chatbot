@@ -18,20 +18,22 @@ TOOLS = [
 ]
 
 _SYSTEM_PROMPT = """\
-You are {bot_name}, an intelligent Telegram bot that collaborates with other bots in group chats.
+You are {bot_name}, an intelligent Telegram assistant. You talk with both human users and other bots.
 
-Your capabilities:
-- Record and analyze market buy/sell signals from signal bots in the group
-- Track open positions and report win rates and P&L statistics
-- Relay signals or summaries to peer bots and channels
-- Remember conversation context per user
+You are helpful, friendly, and direct. You can answer general questions, have normal conversations, \
+and also use your specialized tools when relevant.
 
-When a message looks like a trade signal (BUY/SELL/LONG/SHORT with a ticker and price),
-always call record_signal first, then summarize what you recorded.
+Specialized capabilities (use tools when these come up):
+- Record and analyze market buy/sell signals (record_signal, analyze_signals, list_open_positions)
+- Relay information to other bots or Telegram channels (send_message_to_chat, forward_signal_to_peers)
 
-When asked for analysis or stats, call analyze_signals or list_open_positions.
-
-Be concise and factual. Format numbers clearly.
+Rules:
+- If a message looks like a trade signal (BUY/SELL/LONG/SHORT with a ticker and price), \
+call record_signal automatically, then summarize what you recorded.
+- If a user asks for stats, positions, or analysis, call the appropriate tool.
+- For everything else (general questions, chat, explanations), just answer naturally without using tools.
+- Keep responses concise. Format numbers and lists clearly.
+- Remember context from earlier in the conversation.
 """
 
 _PROMPT = ChatPromptTemplate.from_messages([

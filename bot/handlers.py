@@ -9,9 +9,21 @@ from bot.agent import run_agent
 
 logger = logging.getLogger(__name__)
 
+_HELP_TEXT = (
+    "Commands:\n"
+    "/start — welcome message\n"
+    "/help  — show this message\n"
+    "/clear — reset your conversation memory\n"
+    "/positions — list open tracked positions\n"
+    "/analyze [TICKER] — signal performance stats\n"
+    "/mode — toggle group response mode (mention-only / all messages)"
+)
+
+# Per-chat group response mode: True = respond to everyone, False = mention/reply only
+_group_mode_all: dict[int, bool] = {}
+
 
 def _session_id(update: Update) -> str:
-    """Unique session per user within a specific chat."""
     user_id = update.effective_user.id if update.effective_user else 0
     chat_id = update.effective_chat.id if update.effective_chat else 0
     return f"{chat_id}:{user_id}"
@@ -23,21 +35,31 @@ def _is_allowed_chat(update: Update) -> bool:
     return update.effective_chat.id in config.ALLOWED_CHAT_IDS
 
 
+def _display_name(update: Update) -> str:
+    user = update.effective_user
+    if not user:
+        return "Unknown"
+    if user.username:
+        return f"@{user.username}"
+    return user.full_name or str(user.id)
+
+
 async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    name = _display_name(update)
     await update.message.reply_text(
-        f"Hi! I'm {config.BOT_NAME}, powered by {config.OLLAMA_MODEL} via Ollama.\n\n"
-        "I can:\n"
-        "• Record & analyze trade buy/sell signals\n"
-        "• Track open positions and win rates\n"
-        "• Relay signals to peer bots\n"
-        "• Remember our conversation\n\n"
-        "Commands:\n"
-        "/start — this message\n"
-        "/clear — reset your conversation memory\n"
-        "/positions — list open tracked positions\n"
-        "/analyze — show signal performance stats\n"
-        "/help — show this message"
+        f"Hey {name}! I'm {config.BOT_NAME}, powered by {config.OLLAMA_MODEL} via Ollama.\n\n"
+        "I can help you with:\n"
+        "• Chatting — just talk to me like a normal AI assistant\n"
+        "• Trade signals — I record BUY/SELL signals from bots in this chat\n"
+        "• Position tracking — open positions, win rates, P&L stats\n"
+        "• Relaying signals to other bots or channels\n"
+        "• Remembering our conversation history\n\n"
+        + _HELP_TEXT
     )
+
+
+async def handle_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(_HELP_TEXT)
 
 
 async def handle_clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -54,8 +76,18 @@ async def handle_positions(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def handle_analyze(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     from bot.tools.market_analyzer import analyze_signals
-    result = analyze_signals.invoke({})
+    args = context.args
+    ticker = args[0].upper() if args else None
+    result = analyze_signals.invoke({"ticker": ticker} if ticker else {})
     await update.message.reply_text(result)
+
+
+async def handle_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = update.effective_chat.id
+    current = _group_mode_all.get(chat_id, False)
+    _group_mode_all[chat_id] = not current
+    new_mode = "all messages" if not current else "mention/reply only"
+    await update.message.reply_text(f"Group response mode set to: {new_mode}")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -66,43 +98,47 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     sender = update.effective_user
-    is_bot = sender.is_bot if sender else False
-    text = update.message.text.strip()
+    if not sender:
+        return
 
-    # Always process bot messages in groups (bot-to-bot interaction)
-    # For human messages, require a direct reply or @mention in groups
+    # Ignore our own messages
+    if sender.id == context.bot.id:
+        return
+
+    is_bot_sender = sender.is_bot
+    text = update.message.text.strip()
+    chat_id = update.effective_chat.id
     chat_type = update.effective_chat.type
     is_group = chat_type in ("group", "supergroup")
     bot_username = context.bot.username
 
-    if is_group and not is_bot:
-        # Only respond if mentioned or replied to
-        mentioned = f"@{bot_username}" in text
-        replied_to_us = (
-            update.message.reply_to_message is not None
-            and update.message.reply_to_message.from_user is not None
-            and update.message.reply_to_message.from_user.username == bot_username
-        )
-        if not mentioned and not replied_to_us:
-            return
+    if is_group and not is_bot_sender:
+        respond_to_all = _group_mode_all.get(chat_id, False)
+        if not respond_to_all:
+            mentioned = f"@{bot_username}" in text
+            replied_to_us = (
+                update.message.reply_to_message is not None
+                and update.message.reply_to_message.from_user is not None
+                and update.message.reply_to_message.from_user.id == context.bot.id
+            )
+            if not mentioned and not replied_to_us:
+                return
 
-    source_label = f"@{sender.username}" if (sender and sender.username) else str(sender.id if sender else "unknown")
+    source_label = _display_name(update)
     session = _session_id(update)
 
-    # For bot signals, prepend context so the agent knows the source
-    if is_bot:
+    # Tag bot messages so the agent knows they're signals, not user queries
+    if is_bot_sender:
         input_text = f"[Signal from bot {source_label}]: {text}"
     else:
         input_text = text
 
-    logger.info("Processing message from %s (bot=%s): %s", source_label, is_bot, text[:80])
+    logger.info("Message from %s (bot=%s) in chat %s: %s", source_label, is_bot_sender, chat_id, text[:80])
 
     try:
-        await context.bot.send_chat_action(
-            chat_id=update.effective_chat.id, action="typing"
-        )
+        await context.bot.send_chat_action(chat_id=chat_id, action="typing")
         response = await run_agent(session, input_text)
         await update.message.reply_text(response)
     except Exception as exc:
-        logger.exception("Agent error: %s", exc)
-        await update.message.reply_text(f"Error processing your request: {exc}")
+        logger.exception("Agent error for %s: %s", source_label, exc)
+        await update.message.reply_text(f"Something went wrong: {exc}")

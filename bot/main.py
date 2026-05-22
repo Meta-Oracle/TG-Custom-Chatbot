@@ -12,7 +12,9 @@ import config
 from bot.handlers import (
     handle_analyze,
     handle_clear,
+    handle_help,
     handle_message,
+    handle_mode,
     handle_positions,
     handle_start,
 )
@@ -37,10 +39,11 @@ def main() -> None:
 
     # Commands
     app.add_handler(CommandHandler("start", handle_start))
-    app.add_handler(CommandHandler("help", handle_start))
+    app.add_handler(CommandHandler("help", handle_help))
     app.add_handler(CommandHandler("clear", handle_clear))
     app.add_handler(CommandHandler("positions", handle_positions))
     app.add_handler(CommandHandler("analyze", handle_analyze))
+    app.add_handler(CommandHandler("mode", handle_mode))
 
     # All text messages — including those from other bots
     # filters.ALL includes bot messages; filters.TEXT excludes commands
